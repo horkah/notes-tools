@@ -1,18 +1,30 @@
 #!/usr/bin/env python3
 
 """
-Prefix filenames with a "YYYY-MM-DD HH-MM " timestamp.
+Prefix filenames with a standardized "YYYY-MM-DD HH-MM " timestamp.
 
-Rules:
-1. Files whose name already begins with a YYYY-MM-DD date are left alone.
-2. The prefix is taken from the file's creation/birth time.
-3. When no creation time is available, the last modification time is used.
-4. Files are matched with shell-style patterns such as "*.md".
-5. Patterns are searched non-recursively unless --recursive is given.
+The date is resolved from the first available source, in priority order:
 
-Examples:
-    notes.md            -> 2025-04-18 14-35 notes.md
-    2025-04-18 old.md   -> unchanged (already dated)
+1. The filename ("title"). If a date appears anywhere in the name, it is
+   removed from its original position and re-emitted, standardized, at the
+   front. This never doubles an existing date.
+2. The file's text content. The OLDEST date found in the text is used.
+3. The file's creation/birth time, falling back to the modification time
+   when no birth time is recorded.
+
+The time is coupled to the date's source: it is only used when it comes
+from the same place as the date.
+
+- Title date  -> a time adjacent to that date in the filename.
+- Content date -> a time adjacent to that same date occurrence (i.e. on
+  its own line), never a time from another line.
+- Birth/mtime -> the time component of that timestamp.
+
+When a date is found without a same-source time, the prefix is date-only
+("YYYY-MM-DD "); no time is invented.
+
+Files are matched with shell-style patterns such as "*.md", searched
+non-recursively unless --recursive is given.
 
 Note: On Linux the birth/creation time is only available when the
 filesystem and kernel support it (statx). Otherwise the modification
@@ -26,17 +38,86 @@ import glob
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Optional
 
 
-# A leading YYYY-MM-DD date means the file is considered already prefixed.
-LEADING_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}")
+# A date (ISO YYYY-MM-DD) optionally followed by an adjacent time. The date
+# is guarded against being part of a longer run of digits. The time must be
+# separated from the date by a short run of common separators and must use
+# an explicit hour/minute separator.
+DATE_TIME_PATTERN = re.compile(
+    r"""
+    (?<!\d)
+    (?P<date>\d{4}-\d{2}-\d{2})
+    (?!\d)
+    (?:
+        [ T_.,;/-]{1,3}
+        (?P<hour>\d{2})
+        [-:h.]
+        (?P<minute>\d{2})
+        (?!\d)
+    )?
+    """,
+    re.VERBOSE,
+)
+
+# Cap how much of a file is scanned for content dates.
+CONTENT_READ_LIMIT = 2_000_000
 
 
 class RenameError(Exception):
     pass
+
+
+def _parse_date(text: str) -> Optional[date]:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _parse_time(hour: Optional[str], minute: Optional[str]) -> Optional[time]:
+    if hour is None or minute is None:
+        return None
+
+    hour_value, minute_value = int(hour), int(minute)
+    if 0 <= hour_value <= 23 and 0 <= minute_value <= 59:
+        return time(hour=hour_value, minute=minute_value)
+
+    return None
+
+
+def find_date_time(
+    text: str,
+    oldest: bool,
+) -> Optional[tuple[date, Optional[time], tuple[int, int]]]:
+    """
+    Search text for a date with an optional adjacent time.
+
+    With oldest=True the earliest valid date is returned (used for file
+    content). Otherwise the first valid date is returned (used for the
+    filename). Returns (date, time_or_None, match_span) or None.
+    """
+
+    best: Optional[tuple[date, Optional[time], tuple[int, int]]] = None
+
+    for match in DATE_TIME_PATTERN.finditer(text):
+        date_value = _parse_date(match.group("date"))
+        if date_value is None:
+            continue
+
+        time_value = _parse_time(match.group("hour"), match.group("minute"))
+        candidate = (date_value, time_value, match.span())
+
+        if not oldest:
+            return candidate
+
+        if best is None or date_value < best[0]:
+            best = candidate
+
+    return best
 
 
 def creation_timestamp(path: Path) -> tuple[datetime, str]:
@@ -56,53 +137,77 @@ def creation_timestamp(path: Path) -> tuple[datetime, str]:
     return datetime.fromtimestamp(stat.st_mtime), "modification"
 
 
-def already_prefixed(name: str) -> bool:
-    return LEADING_DATE_PATTERN.match(name) is not None
+def content_date_time(
+    path: Path,
+) -> Optional[tuple[date, Optional[time], tuple[int, int]]]:
+    """Return the oldest date (and its adjacent time) in the file's text."""
+
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(CONTENT_READ_LIMIT)
+    except OSError:
+        return None
+
+    text = data.decode("utf-8", errors="ignore")
+    return find_date_time(text, oldest=True)
 
 
-def target_path(source: Path, timestamp: datetime) -> Path:
-    prefix = timestamp.strftime("%Y-%m-%d %H-%M")
-    return source.with_name(f"{prefix} {source.name}")
+def format_prefix(date_value: date, time_value: Optional[time]) -> str:
+    if time_value is None:
+        return f"{date_value:%Y-%m-%d}"
+
+    return f"{date_value:%Y-%m-%d} {time_value.hour:02d}-{time_value.minute:02d}"
 
 
-def expand_patterns(patterns: list[str], recursive: bool) -> list[Path]:
-    """Expand shell-style patterns into a sorted, de-duplicated file list."""
+def strip_span(stem: str, span: tuple[int, int]) -> str:
+    """Remove a matched span from a filename stem and tidy separators."""
 
-    seen: set[Path] = set()
-    files: list[Path] = []
+    start, end = span
+    remainder = stem[:start] + stem[end:]
+    remainder = re.sub(r"\s{2,}", " ", remainder)
+    return remainder.strip(" -_")
 
-    for pattern in patterns:
-        if recursive and "**" not in pattern:
-            head, tail = os.path.split(pattern)
-            pattern = os.path.join(head, "**", tail) if head else os.path.join("**", tail)
 
-        for match in glob.glob(pattern, recursive=recursive):
-            path = Path(match)
+def resolve_prefix(source: Path) -> tuple[str, str, str]:
+    """
+    Work out the standardized prefix for a file.
 
-            if not path.is_file() or path.is_symlink():
-                continue
+    Returns (prefix, remaining_stem, source_kind). The remaining stem is
+    what should follow the prefix: for a title date the date is stripped
+    out; otherwise the whole stem is kept.
+    """
 
-            resolved = path.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            files.append(path)
+    stem = source.stem
 
-    return sorted(files, key=lambda path: str(path).casefold())
+    title = find_date_time(stem, oldest=False)
+    if title is not None:
+        date_value, time_value, span = title
+        return format_prefix(date_value, time_value), strip_span(stem, span), "title"
+
+    content = content_date_time(source)
+    if content is not None:
+        date_value, time_value, _ = content
+        return format_prefix(date_value, time_value), stem, "content"
+
+    stamp, kind = creation_timestamp(source)
+    return format_prefix(stamp.date(), stamp.time()), stem, kind
 
 
 def rename_file(source: Path, dry_run: bool) -> tuple[Optional[Path], str]:
     """
     Rename one file. Returns the destination (or None if skipped) and a
-    short status describing what happened.
+    short status describing the outcome.
     """
 
-    if already_prefixed(source.name):
-        return None, "already prefixed"
+    prefix, remainder, source_kind = resolve_prefix(source)
 
-    timestamp, source_kind = creation_timestamp(source)
-    destination = target_path(source, timestamp)
+    new_stem = f"{prefix} {remainder}".strip() if remainder else prefix
+    new_name = new_stem + source.suffix
 
+    if new_name == source.name:
+        return None, f"already standardized ({source_kind})"
+
+    destination = source.with_name(new_name)
     if destination.exists():
         raise RenameError(f"target already exists: {destination}")
 
@@ -153,7 +258,7 @@ def main() -> int:
                 continue
 
             action = "Would rename" if arguments.dry_run else "Renamed"
-            print(f"{action}: {source} -> {destination} [{status} time]")
+            print(f"{action}: {source} -> {destination} [date from {status}]")
 
         except Exception as error:
             failures += 1
@@ -164,6 +269,32 @@ def main() -> int:
         return 1
 
     return 0
+
+
+def expand_patterns(patterns: list[str], recursive: bool) -> list[Path]:
+    """Expand shell-style patterns into a sorted, de-duplicated file list."""
+
+    seen: set[Path] = set()
+    files: list[Path] = []
+
+    for pattern in patterns:
+        if recursive and "**" not in pattern:
+            head, tail = os.path.split(pattern)
+            pattern = os.path.join(head, "**", tail) if head else os.path.join("**", tail)
+
+        for match in glob.glob(pattern, recursive=recursive):
+            path = Path(match)
+
+            if not path.is_file() or path.is_symlink():
+                continue
+
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            files.append(path)
+
+    return sorted(files, key=lambda path: str(path).casefold())
 
 
 if __name__ == "__main__":

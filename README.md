@@ -114,18 +114,43 @@ arguments or an invalid folder.
 
 ### `add_timestamp_prefix.py`
 
-Prefixes filenames with a `YYYY-MM-DD HH-MM ` timestamp taken from the file's
-own metadata.
+Prefixes filenames with a standardized `YYYY-MM-DD HH-MM ` timestamp, choosing
+the date from the best available source.
 
-**What it does**
+**Where the date comes from**
 
-- Reads the file's creation/birth time and, when that is unavailable, falls back
-  to the last modification time.
-- Renames `notes.md` to `2025-04-18 14-35 notes.md`.
-- Leaves files whose name already begins with a `YYYY-MM-DD` date untouched, so
-  it is safe to run repeatedly.
-- Matches files with shell-style patterns such as `*.md`, and can recurse into
-  subfolders.
+The date is resolved from the first source that yields one, in priority order:
+
+1. **The filename.** If a date appears anywhere in the name, it is pulled out of
+   its original position and re-emitted, standardized, at the front — so an
+   existing date is never duplicated.
+2. **The file's text content.** The *oldest* date found in the text is used.
+3. **The file's creation/birth time**, falling back to the last modification
+   time when no birth time is recorded.
+
+The time is tied to the date's source, and is only used when it comes from the
+same place as the date:
+
+- A **filename** date uses a time adjacent to it in the name.
+- A **content** date uses a time on that same line — never a time from another
+  line.
+- A **birth/mtime** date uses the time component of that timestamp.
+
+When a date is found without a same-source time, the prefix is date-only
+(`YYYY-MM-DD `) — no time is invented.
+
+**Examples**
+
+| Filename / content                          | Result                                 |
+| ------------------------------------------- | -------------------------------------- |
+| `meeting 2025-03-04 notes.txt`              | `2025-03-04 meeting notes.txt`         |
+| `log 2025-03-04 14-35 shift.txt`            | `2025-03-04 14-35 log shift.txt`       |
+| `2025-03-04 14-35 notes.md` (already dated) | unchanged                              |
+| text contains `2020-07-01 08-15 …`          | `2020-07-01 08-15 <name>`              |
+| no date anywhere                            | birth (or modification) time is used   |
+
+Files are matched with shell-style patterns such as `*.md`, and it is safe to
+re-run: standardized names are left alone.
 
 > **Note:** On Linux the birth/creation time is only available when the
 > filesystem and kernel support it (statx). Otherwise the modification time is
