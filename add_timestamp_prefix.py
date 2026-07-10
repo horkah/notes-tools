@@ -6,7 +6,9 @@ Prefix filenames with a standardized "YYYY-MM-DD HH-MM " timestamp.
 Dates are recognized in any of these forms: "YYYY-MM-DD", "YYYYMMDD",
 "D.M.YYYY" (day and month may be one or two digits, with or without a
 leading zero), or "DMMMYYYY" with an English three-letter month name
-(e.g. "1jan2025", "07dec2022"; the month is case-insensitive). Whatever
+(e.g. "1jan2025", "07dec2022"; the month is case-insensitive). A match
+is only accepted when its year lies within a plausible range (2000-2035),
+which guards against stray digit runs being misread as dates. Whatever
 the input form, the emitted prefix is always standardized to
 "YYYY-MM-DD".
 
@@ -83,6 +85,12 @@ DATE_TIME_PATTERN = re.compile(
 # %m/%d accept both zero-padded and unpadded values; %b is case-insensitive.
 DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%d.%m.%Y", "%d%b%Y")
 
+# Plausible year range for a note's date. Matches whose year falls outside
+# this range are rejected, which guards against stray digit runs (IDs,
+# amounts, phone numbers) being misread as dates.
+MIN_YEAR = 2000
+MAX_YEAR = 2035
+
 # Cap how much of a file is scanned for content dates.
 CONTENT_READ_LIMIT = 2_000_000
 
@@ -94,9 +102,14 @@ class RenameError(Exception):
 def _parse_date(text: str) -> Optional[date]:
     for date_format in DATE_FORMATS:
         try:
-            return datetime.strptime(text, date_format).date()
+            parsed = datetime.strptime(text, date_format).date()
         except ValueError:
             continue
+
+        if MIN_YEAR <= parsed.year <= MAX_YEAR:
+            return parsed
+
+        return None
 
     return None
 
