@@ -196,7 +196,7 @@ def collect_files(folder: Path, recursive: bool) -> list[Path]:
             if path.is_file()
             and not path.is_symlink()
             and path.suffix.lower() in {".txt", ".md"}
-            and not path.name.lower().endswith(".md.old")
+            and not path.name.lower().endswith(".old")
         ),
         key=lambda path: str(path).casefold(),
     )
@@ -235,32 +235,32 @@ def convert_file(
     dry_run: bool,
 ) -> tuple[Path, str, Optional[datetime]]:
     destination = source.with_suffix(".md")
-    backup: Optional[Path] = None
 
-    if source.suffix.lower() == ".md":
-        backup = source.with_name(source.name + ".old")
+    # Both .txt and .md originals are preserved as <name>.old before writing.
+    backup = source.with_name(source.name + ".old")
 
-        if backup.exists():
-            if not overwrite_old:
-                raise ConversionError(f"Backup already exists: {backup}")
+    if backup.exists():
+        if not overwrite_old:
+            raise ConversionError(f"Backup already exists: {backup}")
 
-            if backup.is_dir():
-                raise ConversionError(f"Backup path is a directory: {backup}")
+        if backup.is_dir():
+            raise ConversionError(f"Backup path is a directory: {backup}")
 
     timestamp = timestamp_from_filename(source.name)
+
+    # Capture the original times so they can be preserved when the filename
+    # carries no date. Writing a new file otherwise resets them to "now".
+    original_stat = source.stat()
 
     if dry_run:
         data = source.read_bytes()
         _, encoding = decode_bytes(data)
         return destination, encoding, timestamp
 
-    if backup is not None:
-        if backup.exists():
-            backup.unlink()
-        source.rename(backup)
-        input_path = backup
-    else:
-        input_path = source
+    if backup.exists():
+        backup.unlink()
+    source.rename(backup)
+    input_path = backup
 
     try:
         data = input_path.read_bytes()
@@ -285,12 +285,19 @@ def convert_file(
 
         if timestamp is not None:
             set_file_times(destination, timestamp)
+        else:
+            # No date in the filename: keep the original file's times.
+            os.utime(
+                destination,
+                (original_stat.st_atime, original_stat.st_mtime),
+                follow_symlinks=False,
+            )
 
         return destination, encoding, timestamp
 
     except Exception:
-        # Restore an original Markdown file if conversion failed.
-        if backup is not None and backup.exists() and not source.exists():
+        # Restore the original file if conversion failed.
+        if backup.exists() and not source.exists():
             backup.rename(source)
         raise
 

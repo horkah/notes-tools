@@ -45,9 +45,10 @@ Markdown, and can restore a note's timestamp from its filename.
 - Detects the source encoding automatically (BOM sniffing → UTF-8 →
   `charset-normalizer` → a broad list of legacy Windows, ISO-8859, and Mac
   codepages) and rewrites the file as UTF-8.
-- Renames `file.txt` to `file.md`.
+- Converts `file.txt` to `file.md`, keeping the original as `file.txt.old`.
 - Re-encodes an existing `file.md` in place, keeping a backup as `file.md.old`.
-  Existing `.old` backups are never clobbered unless you ask.
+  Existing `.old` backups are never clobbered unless you ask, and `.old` files
+  are themselves never processed.
 - Reads a date (and optional time) from the start of the filename and uses it to
   set the file's modification time.
 
@@ -106,10 +107,52 @@ existing timestamps.
   original file mode.
 - If a conversion fails midway, the original Markdown file is restored from its
   backup.
-- Symlinks and existing `.md.old` files are skipped.
+- Symlinks and existing `.old` files are skipped.
 
 Exit codes: `0` success, `1` one or more files failed to convert, `2` bad
 arguments or an invalid folder.
+
+### `add_timestamp_prefix.py`
+
+Prefixes filenames with a `YYYY-MM-DD HH-MM ` timestamp taken from the file's
+own metadata.
+
+**What it does**
+
+- Reads the file's creation/birth time and, when that is unavailable, falls back
+  to the last modification time.
+- Renames `notes.md` to `2025-04-18 14-35 notes.md`.
+- Leaves files whose name already begins with a `YYYY-MM-DD` date untouched, so
+  it is safe to run repeatedly.
+- Matches files with shell-style patterns such as `*.md`, and can recurse into
+  subfolders.
+
+> **Note:** On Linux the birth/creation time is only available when the
+> filesystem and kernel support it (statx). Otherwise the modification time is
+> used.
+
+**Usage**
+
+```bash
+# Prefix every Markdown file in the current folder
+./add_timestamp_prefix.py "*.md"
+
+# Recurse into subfolders
+./add_timestamp_prefix.py "*.md" -r
+
+# Preview what would happen, without touching any files
+./add_timestamp_prefix.py "*.md" --dry-run
+```
+
+**Options**
+
+| Option              | Description                                     |
+| ------------------- | ----------------------------------------------- |
+| `patterns`          | File patterns to process (default: everything)  |
+| `-r`, `--recursive` | Search subfolders recursively                   |
+| `--dry-run`         | Show planned renames without changing files     |
+
+Exit codes: `0` success, `1` one or more files could not be renamed.
 
 ## License
 
