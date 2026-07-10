@@ -3,10 +3,12 @@
 """
 Prefix filenames with a standardized "YYYY-MM-DD HH-MM " timestamp.
 
-Dates are recognized in any of these forms: "YYYY-MM-DD", "YYYYMMDD", or
+Dates are recognized in any of these forms: "YYYY-MM-DD", "YYYYMMDD",
 "D.M.YYYY" (day and month may be one or two digits, with or without a
-leading zero). Whatever the input form, the emitted prefix is always
-standardized to "YYYY-MM-DD".
+leading zero), or "DMMMYYYY" with an English three-letter month name
+(e.g. "1jan2025", "07dec2022"; the month is case-insensitive). Whatever
+the input form, the emitted prefix is always standardized to
+"YYYY-MM-DD".
 
 The date is resolved from the first available source, in priority order:
 
@@ -48,12 +50,14 @@ from pathlib import Path
 from typing import Optional
 
 
-# A date optionally followed by an adjacent time. Three date shapes are
-# accepted (tried in this order): ISO "YYYY-MM-DD", compact "YYYYMMDD", and
+# A date optionally followed by an adjacent time. Four date shapes are
+# accepted (tried in this order): ISO "YYYY-MM-DD", compact "YYYYMMDD",
 # German-style "D.M.YYYY" (day and month may be one or two digits, with or
-# without a leading zero). The date is guarded against being part of a
-# longer run of digits. The time must be separated from the date by a short
-# run of common separators and must use an explicit hour/minute separator.
+# without a leading zero), and "DMMMYYYY" with an English three-letter
+# month name (e.g. "1jan2025"; case-insensitive). The date is guarded
+# against being part of a longer run of digits. The time must be separated
+# from the date by a short run of common separators and must use an
+# explicit hour/minute separator.
 DATE_TIME_PATTERN = re.compile(
     r"""
     (?<!\d)
@@ -61,6 +65,7 @@ DATE_TIME_PATTERN = re.compile(
         \d{4}-\d{2}-\d{2}
       | \d{8}
       | \d{1,2}\.\d{1,2}\.\d{4}
+      | \d{1,2}(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\d{4}
     )
     (?!\d)
     (?:
@@ -75,8 +80,8 @@ DATE_TIME_PATTERN = re.compile(
 )
 
 # strptime formats matching, in order, the date shapes in DATE_TIME_PATTERN.
-# %m/%d accept both zero-padded and unpadded day/month values.
-DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%d.%m.%Y")
+# %m/%d accept both zero-padded and unpadded values; %b is case-insensitive.
+DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%d.%m.%Y", "%d%b%Y")
 
 # Cap how much of a file is scanned for content dates.
 CONTENT_READ_LIMIT = 2_000_000
@@ -238,12 +243,19 @@ def rename_file(source: Path, dry_run: bool) -> tuple[Optional[Path], str]:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Prefix filenames with a 'YYYY-MM-DD HH-MM ' timestamp.",
+        epilog=(
+            "examples:\n"
+            "  add_timestamp_prefix.py '*.md'\n"
+            "  add_timestamp_prefix.py '*.txt' '*.md'\n"
+            "  add_timestamp_prefix.py -r '*.txt'      # all *.txt in all subfolders\n"
+            "  add_timestamp_prefix.py --dry-run '*'   # preview every file here"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "patterns",
         nargs="*",
-        default=["*"],
-        help="File patterns to process, e.g. '*.md'. Default: everything",
+        help="File patterns to process, e.g. '*.md'. At least one required.",
     )
     parser.add_argument(
         "-r",
@@ -258,6 +270,10 @@ def main() -> int:
     )
 
     arguments = parser.parse_args()
+
+    if not arguments.patterns:
+        parser.print_help()
+        return 1
 
     files = expand_patterns(arguments.patterns, arguments.recursive)
 
