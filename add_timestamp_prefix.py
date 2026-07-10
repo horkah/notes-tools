@@ -3,6 +3,11 @@
 """
 Prefix filenames with a standardized "YYYY-MM-DD HH-MM " timestamp.
 
+Dates are recognized in any of these forms: "YYYY-MM-DD", "YYYYMMDD", or
+"D.M.YYYY" (day and month may be one or two digits, with or without a
+leading zero). Whatever the input form, the emitted prefix is always
+standardized to "YYYY-MM-DD".
+
 The date is resolved from the first available source, in priority order:
 
 1. The filename ("title"). If a date appears anywhere in the name, it is
@@ -43,14 +48,20 @@ from pathlib import Path
 from typing import Optional
 
 
-# A date (ISO YYYY-MM-DD) optionally followed by an adjacent time. The date
-# is guarded against being part of a longer run of digits. The time must be
-# separated from the date by a short run of common separators and must use
-# an explicit hour/minute separator.
+# A date optionally followed by an adjacent time. Three date shapes are
+# accepted (tried in this order): ISO "YYYY-MM-DD", compact "YYYYMMDD", and
+# German-style "D.M.YYYY" (day and month may be one or two digits, with or
+# without a leading zero). The date is guarded against being part of a
+# longer run of digits. The time must be separated from the date by a short
+# run of common separators and must use an explicit hour/minute separator.
 DATE_TIME_PATTERN = re.compile(
     r"""
     (?<!\d)
-    (?P<date>\d{4}-\d{2}-\d{2})
+    (?P<date>
+        \d{4}-\d{2}-\d{2}
+      | \d{8}
+      | \d{1,2}\.\d{1,2}\.\d{4}
+    )
     (?!\d)
     (?:
         [ T_.,;/-]{1,3}
@@ -63,6 +74,10 @@ DATE_TIME_PATTERN = re.compile(
     re.VERBOSE,
 )
 
+# strptime formats matching, in order, the date shapes in DATE_TIME_PATTERN.
+# %m/%d accept both zero-padded and unpadded day/month values.
+DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d", "%d.%m.%Y")
+
 # Cap how much of a file is scanned for content dates.
 CONTENT_READ_LIMIT = 2_000_000
 
@@ -72,10 +87,13 @@ class RenameError(Exception):
 
 
 def _parse_date(text: str) -> Optional[date]:
-    try:
-        return datetime.strptime(text, "%Y-%m-%d").date()
-    except ValueError:
-        return None
+    for date_format in DATE_FORMATS:
+        try:
+            return datetime.strptime(text, date_format).date()
+        except ValueError:
+            continue
+
+    return None
 
 
 def _parse_time(hour: Optional[str], minute: Optional[str]) -> Optional[time]:
