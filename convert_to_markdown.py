@@ -14,13 +14,15 @@ Rules:
 7. Linux creation/birth time cannot normally be changed. Access and
    modification times are set instead.
 
-The folder is processed non-recursively unless --recursive is specified.
+Files are selected with shell-style patterns such as "*.md" and are
+processed non-recursively unless --recursive is specified.
 """
 
 from __future__ import annotations
 
 import argparse
 import codecs
+import glob
 import locale
 import os
 import re
@@ -186,20 +188,34 @@ def set_file_times(path: Path, timestamp: datetime) -> None:
     os.utime(path, (epoch, epoch), follow_symlinks=False)
 
 
-def collect_files(folder: Path, recursive: bool) -> list[Path]:
-    iterator = folder.rglob("*") if recursive else folder.iterdir()
+def collect_files(patterns: list[str], recursive: bool) -> list[Path]:
+    """Expand shell-style patterns into a sorted, de-duplicated file list."""
 
-    return sorted(
-        (
-            path
-            for path in iterator
-            if path.is_file()
-            and not path.is_symlink()
-            and path.suffix.lower() in {".txt", ".md"}
-            and not path.name.lower().endswith(".old")
-        ),
-        key=lambda path: str(path).casefold(),
-    )
+    seen: set[Path] = set()
+    files: list[Path] = []
+
+    for pattern in patterns:
+        if recursive and "**" not in pattern:
+            head, tail = os.path.split(pattern)
+            pattern = os.path.join(head, "**", tail) if head else os.path.join("**", tail)
+
+        for match in glob.glob(pattern, recursive=recursive):
+            path = Path(match)
+
+            if not path.is_file() or path.is_symlink():
+                continue
+            if path.suffix.lower() not in {".txt", ".md"}:
+                continue
+            if path.name.lower().endswith(".old"):
+                continue
+
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            files.append(path)
+
+    return sorted(files, key=lambda path: str(path).casefold())
 
 
 def check_output_collisions(files: list[Path]) -> None:
@@ -307,11 +323,9 @@ def main() -> int:
         description="Convert .txt and .md files to UTF-8 Markdown."
     )
     parser.add_argument(
-        "folder",
-        nargs="?",
-        default=".",
-        type=Path,
-        help="Folder to process. Default: current folder",
+        "patterns",
+        nargs="+",
+        help="Files to process, e.g. '*.md' or a specific file name.",
     )
     parser.add_argument(
         "-r",
@@ -331,14 +345,9 @@ def main() -> int:
     )
 
     arguments = parser.parse_args()
-    folder = arguments.folder.expanduser().resolve()
-
-    if not folder.is_dir():
-        print(f"Error: not a folder: {folder}", file=sys.stderr)
-        return 2
 
     try:
-        files = collect_files(folder, arguments.recursive)
+        files = collect_files(arguments.patterns, arguments.recursive)
         check_output_collisions(files)
     except ConversionError as error:
         print(f"Error: {error}", file=sys.stderr)

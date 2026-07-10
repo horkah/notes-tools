@@ -74,27 +74,33 @@ existing timestamps.
 **Usage**
 
 ```bash
-# Convert files in the current folder
-./convert_to_markdown.py
+# Convert the Markdown files in the current folder
+./convert_to_markdown.py "*.md"
 
-# Convert a specific folder
-./convert_to_markdown.py ~/notes
+# Convert both .txt and .md files
+./convert_to_markdown.py "*.txt" "*.md"
+
+# Convert a single file
+./convert_to_markdown.py notes.txt
 
 # Recurse into subfolders
-./convert_to_markdown.py ~/notes --recursive
+./convert_to_markdown.py "*.md" --recursive
 
 # Preview what would happen, without touching any files
-./convert_to_markdown.py ~/notes --dry-run
+./convert_to_markdown.py "*.md" --dry-run
 
 # Allow overwriting existing .md.old backups
-./convert_to_markdown.py ~/notes --overwrite-old
+./convert_to_markdown.py "*.md" --overwrite-old
 ```
+
+A file argument is required; running with no arguments is a usage error. Quote
+patterns so the tool expands them itself, which is what `--recursive` needs.
 
 **Options**
 
 | Option              | Description                                     |
 | ------------------- | ----------------------------------------------- |
-| `folder`            | Folder to process (default: current folder)     |
+| `patterns`          | Files to process, e.g. `*.md` (required)        |
 | `-r`, `--recursive` | Process subfolders recursively                  |
 | `--dry-run`         | Show planned conversions without changing files |
 | `--overwrite-old`   | Overwrite existing `.md.old` backup files       |
@@ -110,7 +116,7 @@ existing timestamps.
 - Symlinks and existing `.old` files are skipped.
 
 Exit codes: `0` success, `1` one or more files failed to convert, `2` bad
-arguments or an invalid folder.
+arguments.
 
 ### `add_timestamp_prefix.py`
 
